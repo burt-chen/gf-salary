@@ -4,6 +4,7 @@
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, scrolledtext
 import threading
+import csv
 import json
 import ssl
 import smtplib
@@ -147,8 +148,8 @@ class PDFSalaryTool:
             'email_body':     '{姓名} 您好：\n\n附件為公司的薪資條電子檔～請查收。\n\n請注意，公司個人薪資為保密資料，請勿洩露給任何人或討論，謝謝您的合作。\n \n\nSunny 敬上',
         }
 
-    def _write_settings(self):
-        data = {
+    def _collect_settings(self):
+        return {
             'smtp_server':    self.smtp_server_var.get(),
             'smtp_port':      self.smtp_port_var.get(),
             'sender_email':   self.sender_email_var.get(),
@@ -156,9 +157,56 @@ class PDFSalaryTool:
             'email_subject':  self.email_subject_var.get(),
             'email_body':     self.email_body_text.get('1.0', 'end-1c'),
         }
+
+    def _write_settings(self):
         with open(self.config_file, 'w', encoding='utf-8') as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
+            json.dump(self._collect_settings(), f, ensure_ascii=False, indent=2)
         messagebox.showinfo("儲存成功", "郵件設定已儲存")
+
+    def _export_settings(self):
+        path = filedialog.asksaveasfilename(
+            title="匯出郵件設定",
+            defaultextension=".json",
+            initialfile="郵件設定.json",
+            filetypes=[("JSON 檔案", "*.json")])
+        if not path:
+            return
+        try:
+            with open(path, 'w', encoding='utf-8') as f:
+                json.dump(self._collect_settings(), f, ensure_ascii=False, indent=2)
+        except Exception as e:
+            messagebox.showerror("匯出失敗", str(e))
+            return
+        messagebox.showinfo("匯出完成",
+            f"郵件設定已匯出：\n{path}\n\n注意：檔案內含郵件密碼，請妥善保管。")
+
+    def _import_settings(self):
+        path = filedialog.askopenfilename(
+            title="匯入郵件設定",
+            filetypes=[("JSON 檔案", "*.json"), ("所有檔案", "*.*")])
+        if not path:
+            return
+        try:
+            with open(path, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+            if not isinstance(data, dict):
+                raise ValueError("設定檔結構不正確")
+        except Exception as e:
+            messagebox.showerror("匯入失敗", f"無法讀取設定檔：\n{e}")
+            return
+        self._apply_settings(data)
+        with open(self.config_file, 'w', encoding='utf-8') as f:
+            json.dump(self._collect_settings(), f, ensure_ascii=False, indent=2)
+        messagebox.showinfo("匯入完成", "郵件設定已匯入並儲存")
+
+    def _apply_settings(self, data):
+        self.smtp_server_var.set(data.get('smtp_server', ''))
+        self.smtp_port_var.set(data.get('smtp_port', ''))
+        self.sender_email_var.set(data.get('sender_email', ''))
+        self.sender_password_var.set(data.get('sender_password', ''))
+        self.email_subject_var.set(data.get('email_subject', ''))
+        self.email_body_text.delete('1.0', 'end')
+        self.email_body_text.insert('1.0', data.get('email_body', ''))
 
     def _load_employees(self):
         if self.emp_file.exists():
@@ -221,7 +269,7 @@ class PDFSalaryTool:
         ttk.Separator(tb, orient='vertical').pack(side='left', fill='y', padx=8, pady=2)
 
         for text, cmd in [
-            ("從 Excel 匯入",  self._emp_import),
+            ("從檔案匯入",     self._emp_import),
             ("下載 Excel 範本", self._emp_dl_template),
         ]:
             ttk.Button(tb, text=text, command=cmd).pack(side='left', padx=3)
@@ -324,44 +372,112 @@ class PDFSalaryTool:
             self.status_var.set(f"已刪除並儲存：{emp.get('name','')}")
 
     def _emp_import(self):
-        if not self._check_excel():
-            return
         path = filedialog.askopenfilename(
-            title="選擇員工 Excel",
-            filetypes=[("Excel 檔案", "*.xlsx *.xls"), ("所有檔案", "*.*")])
+            title="選擇員工清單檔案",
+            filetypes=[
+                ("支援的檔案", "*.xlsx *.xls *.csv *.json"),
+                ("Excel 檔案", "*.xlsx *.xls"),
+                ("CSV 檔案", "*.csv"),
+                ("JSON 檔案", "*.json"),
+                ("所有檔案", "*.*"),
+            ])
         if not path:
             return
+        ext = Path(path).suffix.lower()
         try:
-            wb = openpyxl.load_workbook(path, data_only=True)
-            ws = wb.active
-            existing_ids = {e.get('id', '') for e in self.employees}
-            added = skipped = 0
-            skipped_ids = []
-            for row in ws.iter_rows(min_row=2, values_only=True):
-                if not row[0]:
-                    continue
-                emp_id = str(row[0]).strip()
-                if emp_id in existing_ids:
-                    skipped += 1
-                    skipped_ids.append(emp_id)
-                    continue
-                self.employees.append({
-                    'id':           emp_id,
-                    'name':         str(row[1]).strip() if len(row) > 1 and row[1] else '',
-                    'english_name': str(row[2]).strip() if len(row) > 2 and row[2] else '',
-                    'email':        str(row[3]).strip() if len(row) > 3 and row[3] else '',
-                })
-                existing_ids.add(emp_id)
-                added += 1
-            self._emp_refresh()
-            if added > 0:
-                self._write_employees()
-            msg = f"已匯入 {added} 位員工"
-            if skipped:
-                msg += f"\n\n略過 {skipped} 筆重複的員工編號：\n{', '.join(skipped_ids)}"
-            messagebox.showinfo("匯入完成", msg)
+            if ext in ('.xlsx', '.xls'):
+                if not self._check_excel():
+                    return
+                records = self._read_emp_excel(path)
+            elif ext == '.csv':
+                records = self._read_emp_csv(path)
+            elif ext == '.json':
+                records = self._read_emp_json(path)
+            else:
+                messagebox.showerror("匯入失敗", f"不支援的檔案格式：{ext}")
+                return
         except Exception as e:
-            messagebox.showerror("匯入失敗", f"無法讀取 Excel：\n{e}")
+            messagebox.showerror("匯入失敗", f"無法讀取檔案：\n{e}")
+            return
+
+        existing_ids = {e.get('id', '') for e in self.employees}
+        added = skipped = 0
+        skipped_ids = []
+        for rec in records:
+            emp_id = str(rec.get('id', '')).strip()
+            if not emp_id:
+                continue
+            if emp_id in existing_ids:
+                skipped += 1
+                skipped_ids.append(emp_id)
+                continue
+            self.employees.append({
+                'id':           emp_id,
+                'name':         str(rec.get('name', '')).strip(),
+                'english_name': str(rec.get('english_name', '')).strip(),
+                'email':        str(rec.get('email', '')).strip(),
+            })
+            existing_ids.add(emp_id)
+            added += 1
+        self._emp_refresh()
+        if added > 0:
+            self._write_employees()
+        msg = f"已匯入 {added} 位員工"
+        if skipped:
+            msg += f"\n\n略過 {skipped} 筆重複的員工編號：\n{', '.join(skipped_ids)}"
+        messagebox.showinfo("匯入完成", msg)
+
+    def _read_emp_excel(self, path):
+        wb = openpyxl.load_workbook(path, data_only=True)
+        ws = wb.active
+        out = []
+        for row in ws.iter_rows(min_row=2, values_only=True):
+            if not row or not row[0]:
+                continue
+            out.append({
+                'id':           row[0],
+                'name':         row[1] if len(row) > 1 and row[1] else '',
+                'english_name': row[2] if len(row) > 2 and row[2] else '',
+                'email':        row[3] if len(row) > 3 and row[3] else '',
+            })
+        return out
+
+    def _read_emp_csv(self, path):
+        rows = None
+        last_err = None
+        for enc in ('utf-8-sig', 'utf-8', 'cp950'):
+            try:
+                with open(path, 'r', encoding=enc, newline='') as f:
+                    rows = list(csv.reader(f))
+                break
+            except UnicodeDecodeError as e:
+                last_err = e
+        if rows is None:
+            raise ValueError(f"無法解碼 CSV：{last_err}")
+        out = []
+        for row in rows[1:]:   # 跳過表頭
+            if not row or not str(row[0]).strip():
+                continue
+            out.append({
+                'id':           row[0],
+                'name':         row[1] if len(row) > 1 else '',
+                'english_name': row[2] if len(row) > 2 else '',
+                'email':        row[3] if len(row) > 3 else '',
+            })
+        return out
+
+    def _read_emp_json(self, path):
+        with open(path, 'r', encoding='utf-8') as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            data = data.get('employees', [])
+        if not isinstance(data, list):
+            raise ValueError("JSON 結構不正確，應為員工陣列或 {employees:[...]}")
+        out = []
+        for item in data:
+            if isinstance(item, dict):
+                out.append(item)
+        return out
 
     def _emp_dl_template(self):
         if not self._check_excel():
@@ -833,6 +949,13 @@ class PDFSalaryTool:
     def _build_settings_tab(self, parent):
         main = ttk.Frame(parent, padding=20)
         main.pack(fill='both', expand=True)
+
+        # 設定檔匯出 / 匯入
+        bf2 = ttk.Frame(main)
+        bf2.pack(anchor='w', pady=(0, 10))
+        ttk.Label(bf2, text="設定檔轉移：").pack(side='left', padx=(0, 2))
+        ttk.Button(bf2, text="匯出設定", command=self._export_settings).pack(side='left', padx=6)
+        ttk.Button(bf2, text="匯入設定", command=self._import_settings).pack(side='left', padx=6)
 
         # SMTP
         sf = ttk.LabelFrame(main, text=" SMTP 郵件伺服器設定 ", padding=15)
