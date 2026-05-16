@@ -176,13 +176,6 @@ class PDFSalaryTool:
     # ── Main UI ───────────────────────────────────────────
 
     def _build_ui(self):
-        hdr = tk.Frame(self.root, bg='#2c3e50', height=56)
-        hdr.pack(fill='x')
-        hdr.pack_propagate(False)
-        tk.Label(hdr, text="  薪資單批處理工具",
-                 font=('Microsoft JhengHei', 17, 'bold'),
-                 bg='#2c3e50', fg='white').pack(side='left', pady=10)
-
         self.nb = ttk.Notebook(self.root)
         self.nb.pack(fill='both', expand=True, padx=6, pady=6)
 
